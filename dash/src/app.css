@@ -23,6 +23,12 @@ body { margin: 0; background: #f6f5f2; color: #1d2025; font-family: Inter, syste
 .notebox { border: 1px dashed #d3d0c8; border-radius: 8px; padding: 8px 12px; background: #fbfaf8; }
 .notebox-label { font-size: 12px; font-weight: 600; color: #5f646b; }
 .notebox-text { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: #2b2f36; overflow-wrap: anywhere; }
+.sys { border: 1px dashed #e3e1dc; border-radius: 8px; overflow: hidden; }
+.sys-head { display: grid; grid-template-columns: 10px minmax(0, 1fr); align-items: center; gap: 8px; width: 100%; min-height: 28px; box-sizing: border-box; padding: 2px 10px; border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer; color: #5f646b; }
+.sys-head:hover { background: #faf9f7; }
+.sys-head:focus-visible { outline: 2px solid #2a5397; outline-offset: -2px; }
+.sys-summary { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.edit-head, .edit-head:hover { cursor: default; background: transparent; }
 .empty { padding: 48px 0; color: #5f646b; }
 .error { padding: 12px; border: 1px solid #efc2c2; border-radius: 8px; background: #fdf3f3; color: #8a2424; }
 .sitem .stitle, .sitem .smeta { min-width: 0; }
@@ -48,5 +54,5 @@ body { margin: 0; background: #f6f5f2; color: #1d2025; font-family: Inter, syste
   .rail { position: static; height: auto; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .sitem, .tool-head, .card-head { transition: background-color 120ms ease; }
+  .sitem, .tool-head, .sys-head, .card-head { transition: background-color 120ms ease; }
 }

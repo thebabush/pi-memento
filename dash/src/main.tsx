@@ -2,14 +2,17 @@ import { render } from 'preact';
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import type {
   Disposition,
+  EditItem,
   ForkItem,
   Item,
   ProjectGroup,
   SessionSummary,
   SessionView,
+  SystemItem,
   ToolItem,
   TransactionItem,
 } from '../../src/dash/model.js';
+import { assertNever } from '../../src/assert.js';
 import { Markdown } from './markdown.js';
 import './design.css';
 import './app.css';
@@ -99,6 +102,39 @@ function Tool({ item, ui }: { item: ToolItem; ui: Ui }) {
   );
 }
 
+/** One muted line that unfolds to preformatted detail, sharing the tool rows' open state. */
+function FoldRow({ id, summary, text, ui }: { id: string; summary: string; text: string; ui: Ui }) {
+  const open = !!ui.tools[id];
+  return (
+    <div class="sys">
+      <button class="sys-head" aria-expanded={open} onClick={() => ui.toggleTool(id)}>
+        <span class="chev" aria-hidden="true">{open ? '▾' : '▸'}</span>
+        <span class="sys-summary">{summary}</span>
+      </button>
+      {open && <pre class="out mono">{text || '(empty)'}</pre>}
+    </div>
+  );
+}
+
+/** The prompt and tools pi sent, or a later patch to them. */
+function System({ item, ui }: { item: SystemItem; ui: Ui }) {
+  return <FoldRow id={item.id} summary={item.summary} text={item.text} ui={ui} />;
+}
+
+/** A context edit; a replacement unfolds to the text the model sees instead. */
+function Edit({ item, ui }: { item: EditItem; ui: Ui }) {
+  const summary = `Context edit: ${item.action} ${item.target}`;
+  if (item.action === 'replaced') return <FoldRow id={item.id} summary={summary} text={item.text} ui={ui} />;
+  return (
+    <div class="sys">
+      <div class="sys-head edit-head">
+        <span aria-hidden="true" />
+        <span class="sys-summary">{summary}</span>
+      </div>
+    </div>
+  );
+}
+
 function Transaction({ item, ui }: { item: TransactionItem; ui: Ui }) {
   const open = isCardOpen(ui, item);
   return (
@@ -173,6 +209,10 @@ function ItemView({ item, ui }: { item: Item; ui: Ui }) {
       return <Transaction item={item} ui={ui} />;
     case 'fork':
       return <Fork item={item} ui={ui} />;
+    case 'system':
+      return <System item={item} ui={ui} />;
+    case 'edit':
+      return <Edit item={item} ui={ui} />;
     case 'note':
       return (
         <div class="notebox">
@@ -180,6 +220,8 @@ function ItemView({ item, ui }: { item: Item; ui: Ui }) {
           {item.text && <Markdown class="notebox-text" text={item.text} />}
         </div>
       );
+    default:
+      return assertNever(item);
   }
 }
 

@@ -89,7 +89,32 @@ export interface NoteItem {
   text: string;
 }
 
-export type Item = UserItem | AssistantItem | ToolItem | TransactionItem | ForkItem | NoteItem;
+/** A system message: the prompt and tool declarations pi sends, or a later patch to them. */
+export interface SystemItem {
+  kind: 'system';
+  id: string;
+  /** One line: the initial prompt and tool count, or what a patch changed. */
+  summary: string;
+  /** Prompt text, section bodies under their names, and the tools added or removed. */
+  text: string;
+}
+
+/** A context edit: an earlier entry left out of, or rewritten in, what the model sees from here on. */
+export type EditItem = {
+  kind: 'edit';
+  id: string;
+  /** One line naming the edited entry: its role or kind and the start of its text. */
+  target: string;
+} & (
+  | { action: 'omitted' }
+  | {
+      action: 'replaced';
+      /** The replacement content as text, non-text parts as markers such as [image]. */
+      text: string;
+    }
+);
+
+export type Item = UserItem | AssistantItem | ToolItem | TransactionItem | ForkItem | NoteItem | SystemItem | EditItem;
 
 export interface SessionView {
   path: string;

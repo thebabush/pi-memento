@@ -1,5 +1,5 @@
-import type { JsonObject } from '@earendil-works/pi-ai';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import type { JsonObject, SystemMessage } from '@earendil-works/pi-ai';
+import type { ContextEditEntry, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
 import { asEntryId, asToolCallId, asTransactionId } from '../ids.js';
 import type { TransactionBeginEvent, TransactionEndEvent } from '../types.js';
@@ -48,6 +48,18 @@ function assistant(
       timestamp: clock,
     },
   };
+}
+
+function system(id: string, parentId: string | null, patch: Omit<SystemMessage, 'role' | 'timestamp'>): SessionEntry {
+  return { ...base(id, parentId), type: 'message', message: { role: 'system', ...patch, timestamp: clock } };
+}
+
+function tool(name: string) {
+  return { name, description: `${name} tool`, parameters: { type: 'object', properties: {} } };
+}
+
+function edit(id: string, parentId: string, targetId: string, replacement: ContextEditEntry['replacement']): SessionEntry {
+  return { ...base(id, parentId), type: 'context_edit', targetId, replacement };
 }
 
 function result(id: string, parentId: string, callId: string, toolName: string, text: string, isError = false): SessionEntry {
@@ -200,6 +212,154 @@ describe('buildSessionView', () => {
     ];
     const card: TransactionItem | undefined = only(buildSessionView(entries, meta).items, 'transaction')[0];
     expect(card).toMatchObject({ steps: 1, tokens: 100, disposition: 'commit', takeaway: '' });
+  });
+
+  it('shows the leading system message as the prompt and later ones as patches', () => {
+    const entries = [
+      system('s1', null, {
+        content: '',
+        sections: { preamble: 'You are an expert.', skills: '<skills>a</skills>', cwd: '/work/proj' },
+        toolsAdded: [tool('read'), tool('bash'), tool('write')],
+      }),
+      user('u1', 's1', 'go'),
+      system('s2', 'u1', {
+        content: '',
+        sections: { skills: '<skills>b</skills>', cwd: null },
+        toolsAdded: [tool('grep')],
+        toolsRemoved: [{ name: 'write' }],
+      }),
+    ];
+    const view = buildSessionView(entries, meta);
+    expect(view.items.map((item) => item.kind)).toEqual(['system', 'user', 'system']);
+    const [initial, patch] = only(view.items, 'system');
+    expect(initial).toMatchObject({ id: 's1', summary: 'System prompt · 3 sections · 3 tools' });
+    expect(initial?.text).toBe(
+      '## preamble\nYou are an expert.\n\n## skills\n<skills>a</skills>\n\n## cwd\n/work/proj\n\nTools added: read, bash, write',
+    );
+    expect(patch).toMatchObject({ id: 's2', summary: 'Prompt change: sections skills updated, cwd removed; tools +grep −write' });
+    expect(patch?.text).toBe('## skills\n<skills>b</skills>\n\n## cwd (removed)\n\nTools added: grep\n\nTools removed: write');
+    expect(view.title).toBe('go');
+  });
+
+  it('treats the first system message in each branch after a fork as a patch of the shared prompt', () => {
+    const entries = [
+      system('s1', null, { content: 'base', toolsAdded: [tool('read')] }),
+      user('u1', 's1', 'a'),
+      system('s2', 's1', { content: 'more' }),
+    ];
+    const [fork] = only(buildSessionView(entries, meta).items, 'fork');
+    expect(only(fork?.lanes[1]?.items ?? [], 'system')[0]?.summary).toBe('Prompt change: instructions added');
+  });
+
+  it('leaves system messages out of steps and tokens', () => {
+    const big = 'x'.repeat(4000);
+    const withoutPrompt = [
+      user('u1', null, 'go'),
+      begin('b1', 'u1', 'T1'),
+      assistant('a1', 'b1', '', [{ id: 'c1', name: 'bash', args: { command: 'x' } }]),
+      result('r1', 'a1', 'c1', 'bash', 'x'.repeat(400)),
+      end('e1', 'r1', endEvent('T1', { disposition: 'commit' })),
+    ];
+    const withPrompt = [
+      system('s0', null, { content: big, toolsAdded: [tool('bash')] }),
+      user('u1', 's0', 'go'),
+      begin('b1', 'u1', 'T1'),
+      system('s1', 'b1', { content: '', sections: { notes: big } }),
+      assistant('a1', 's1', '', [{ id: 'c1', name: 'bash', args: { command: 'x' } }]),
+      result('r1', 'a1', 'c1', 'bash', 'x'.repeat(400)),
+      end('e1', 'r1', endEvent('T1', { disposition: 'commit' })),
+    ];
+    const plain = buildSessionView(withoutPrompt, meta);
+    const prompted = buildSessionView(withPrompt, meta);
+    const card: TransactionItem | undefined = only(prompted.items, 'transaction')[0];
+    expect(card).toMatchObject({ steps: 1, tokens: 100 });
+    expect(card?.children.map((item) => item.kind)).toEqual(['system', 'tool']);
+    expect(prompted.tokens).toBe(plain.tokens);
+  });
+
+  it('shows an omitted tool result where the edit sits, naming the call', () => {
+    const entries = [
+      user('u1', null, 'please run the tests\nand fix them'),
+      assistant('a1', 'u1', '', [{ id: 'c1', name: 'bash', args: { command: 'npm test' } }]),
+      result('r1', 'a1', 'c1', 'bash', 'lots of output'),
+      edit('x1', 'r1', 'r1', null),
+      edit('x2', 'x1', 'u1', null),
+    ];
+    const view = buildSessionView(entries, meta);
+    expect(view.items.map((item) => item.kind)).toEqual(['user', 'tool', 'edit', 'edit']);
+    const [omitResult, omitUser] = only(view.items, 'edit');
+    expect(omitResult).toEqual({ kind: 'edit', id: 'x1', action: 'omitted', target: 'tool result of bash (npm test)' });
+    expect(omitUser?.target).toBe('user message "please run the tests …"');
+  });
+
+  it('shows a replacement with its text, images as a marker', () => {
+    const entries = [
+      user('u1', null, 'go'),
+      assistant('a1', 'u1', 'A long answer.'),
+      edit('x1', 'a1', 'a1', { content: [{ type: 'text', text: 'Short answer.' }, { type: 'image', data: 'AAAA', mimeType: 'image/png' }] }),
+      edit('x2', 'x1', 'u1', { content: 'go now' }),
+    ];
+    const [replaced, plain] = only(buildSessionView(entries, meta).items, 'edit');
+    expect(replaced).toMatchObject({ action: 'replaced', target: 'assistant message "A long answer."', text: 'Short answer.\n[image]' });
+    expect(plain).toMatchObject({ action: 'replaced', target: 'user message "go"', text: 'go now' });
+  });
+
+  it('marks non-text parts of a replacement instead of dropping them', () => {
+    const entries = [
+      user('u1', null, 'go'),
+      assistant('a1', 'u1', 'thinking out loud', [{ id: 'c1', name: 'bash', args: { command: 'ls' } }]),
+      edit('x1', 'a1', 'a1', {
+        content: [
+          { type: 'thinking', thinking: 'hidden' },
+          { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } },
+        ],
+      }),
+    ];
+    expect(only(buildSessionView(entries, meta).items, 'edit')[0]).toMatchObject({
+      action: 'replaced',
+      text: '[thinking]\n[tool call bash]',
+    });
+  });
+
+  it('says so when an edit targets an unknown entry', () => {
+    const entries = [user('u1', null, 'go'), edit('x1', 'u1', 'nope', null)];
+    expect(only(buildSessionView(entries, meta).items, 'edit')[0]?.target).toBe('unknown entry nope');
+  });
+
+  it('nests an edit inside its transaction without changing steps or tokens', () => {
+    const body = (tail: SessionEntry[]) => [
+      user('u1', null, 'go'),
+      begin('b1', 'u1', 'T1'),
+      assistant('a1', 'b1', '', [{ id: 'c1', name: 'bash', args: { command: 'x' } }]),
+      result('r1', 'a1', 'c1', 'bash', 'x'.repeat(400)),
+      ...tail,
+    ];
+    const plain = buildSessionView(body([end('e1', 'r1', endEvent('T1', { disposition: 'commit' }))]), meta);
+    const edited = buildSessionView(
+      body([
+        edit('x1', 'r1', 'r1', { content: 'y'.repeat(4000) }),
+        end('e1', 'x1', endEvent('T1', { disposition: 'commit' })),
+      ]),
+      meta,
+    );
+    const card: TransactionItem | undefined = only(edited.items, 'transaction')[0];
+    expect(card?.children.map((item) => item.kind)).toEqual(['tool', 'edit']);
+    expect(card).toMatchObject({ steps: 1, tokens: 100 });
+    expect(edited.tokens).toBe(plain.tokens);
+  });
+
+  it('keeps an edit made after a fork in its own lane', () => {
+    const entries = [
+      user('u1', null, 'go'),
+      assistant('a1', 'u1', 'first'),
+      user('u2', 'a1', 'left'),
+      user('u3', 'a1', 'right'),
+      edit('x1', 'u3', 'a1', null),
+    ];
+    const [fork] = only(buildSessionView(entries, meta).items, 'fork');
+    const [left, right] = fork?.lanes ?? [];
+    expect(only(left?.items ?? [], 'edit')).toEqual([]);
+    expect(only(right?.items ?? [], 'edit')).toMatchObject([{ id: 'x1', action: 'omitted', target: 'assistant message "first"' }]);
   });
 });
 

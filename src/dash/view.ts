@@ -1,6 +1,8 @@
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import type { SystemMessage } from '@earendil-works/pi-ai';
+import type { ContextEditEntry, SessionEntry } from '@earendil-works/pi-coding-agent';
+import { assertNever } from '../assert.js';
 import { isTransactionEvent, TRANSACTION_ENTRY_TYPE, type TransactionEndEvent } from '../types.js';
-import type { Item, Lane, SessionView, ToolItem, TransactionItem } from './model.js';
+import type { EditItem, Item, Lane, SessionView, SystemItem, ToolItem, TransactionItem } from './model.js';
 
 export interface SessionMeta {
   path: string;
@@ -17,6 +19,8 @@ interface Frame {
 }
 
 interface BuildState {
+  /** Every entry in the session by id, on any branch: what a context edit may target. */
+  byId: Map<string, SessionEntry>;
   children: Map<string, SessionEntry[]>;
   /** Tool items by pi's tool call id, so a later result can fill its call in. */
   tools: Map<string, ToolItem>;
@@ -24,6 +28,8 @@ interface BuildState {
   /** Entries on the path from the root to the most recently written entry. */
   currentPath: Set<string>;
   running: boolean;
+  /** A system message already appeared on the path being walked, so the next one is a patch. */
+  promptSeen: boolean;
 }
 
 const MAX_OUTPUT_CHARS = 20_000;
@@ -71,6 +77,104 @@ export function summarizeToolCall(name: string, args: Record<string, unknown>): 
   if (anyString) return firstLine(anyString);
   const json = JSON.stringify(args);
   return json === '{}' ? name : firstLine(json);
+}
+
+/**
+ * A system message as one summary line and its detail. The first one on a path
+ * declares the whole prompt and tool set; later ones patch sections by name
+ * (null removes one) and add or remove tools.
+ */
+function systemItem(id: string, message: SystemMessage, initial: boolean): SystemItem {
+  const content = partsText(message.content).trim();
+  const sections = Object.entries(message.sections ?? {});
+  const added = (message.toolsAdded ?? []).map((tool) => tool.name);
+  const removed = (message.toolsRemoved ?? []).map((tool) => tool.name);
+
+  const detail: string[] = [];
+  if (content) detail.push(clip(content));
+  for (const [name, body] of sections) detail.push(body === null ? `## ${name} (removed)` : `## ${name}\n${clip(body)}`);
+  if (added.length) detail.push(`Tools added: ${added.join(', ')}`);
+  if (removed.length) detail.push(`Tools removed: ${removed.join(', ')}`);
+
+  let summary: string;
+  if (initial) {
+    const counts = [...(sections.length ? [plural(sections.length, 'section')] : []), plural(added.length, 'tool')];
+    summary = `System prompt · ${counts.join(' · ')}`;
+  } else {
+    const changes: string[] = [];
+    if (content) changes.push('instructions added');
+    const updated = sections.filter(([, body]) => body !== null).map(([name]) => name);
+    const dropped = sections.filter(([, body]) => body === null).map(([name]) => name);
+    const sectionChanges = [
+      ...(updated.length ? [`${updated.join(', ')} updated`] : []),
+      ...(dropped.length ? [`${dropped.join(', ')} removed`] : []),
+    ];
+    if (sectionChanges.length) changes.push(`sections ${sectionChanges.join(', ')}`);
+    const toolChanges = [...added.map((name) => `+${name}`), ...removed.map((name) => `−${name}`)];
+    if (toolChanges.length) changes.push(`tools ${toolChanges.join(' ')}`);
+    summary = `Prompt change: ${changes.length ? changes.join('; ') : 'nothing'}`;
+  }
+  return { kind: 'system', id, summary: firstLine(summary), text: detail.join('\n\n') };
+}
+
+function plural(n: number, one: string): string {
+  return `${n} ${one}${n === 1 ? '' : 's'}`;
+}
+
+/** One line naming an entry a context edit targets: its role or kind and the start of its text. */
+function describeTarget(targetId: string, state: BuildState): string {
+  const entry = state.byId.get(targetId);
+  if (!entry) return `unknown entry ${targetId}`;
+  if (entry.type === 'custom_message') return quoted(`${entry.customType} message`, partsText(entry.content));
+  if (entry.type !== 'message') return `${entry.type} entry`;
+  const message = entry.message;
+  switch (message.role) {
+    case 'user':
+      return quoted('user message', partsText(message.content));
+    case 'assistant': {
+      const text = partsText(message.content);
+      if (text.trim()) return quoted('assistant message', text);
+      const calls = message.content.flatMap((part) => (part.type === 'toolCall' ? [part.name] : []));
+      return calls.length ? `assistant tool call ${calls.join(', ')}` : 'assistant message';
+    }
+    case 'toolResult': {
+      const call = state.tools.get(message.toolCallId);
+      return call ? `tool result of ${message.toolName} (${call.summary})` : `tool result of ${message.toolName}`;
+    }
+    case 'custom':
+      return quoted(`${message.customType} message`, partsText(message.content));
+    default:
+      return `${message.role} message`;
+  }
+}
+
+function quoted(label: string, text: string): string {
+  return text.trim() ? `${label} "${firstLine(text, 80)}"` : label;
+}
+
+/** Replacement content as text: text parts as they are, other parts as a marker. */
+function replacementText(content: NonNullable<ContextEditEntry['replacement']>['content']): string {
+  if (typeof content === 'string') return content;
+  return content
+    .map((part) => {
+      switch (part.type) {
+        case 'text':
+          return part.text;
+        case 'image':
+          return '[image]';
+        case 'toolCall':
+          return `[tool call ${part.name}]`;
+        default:
+          return `[${part.type}]`;
+      }
+    })
+    .join('\n');
+}
+
+function editItem(entry: ContextEditEntry, state: BuildState): EditItem {
+  const target = describeTarget(entry.targetId, state);
+  if (entry.replacement === null) return { kind: 'edit', id: entry.id, action: 'omitted', target };
+  return { kind: 'edit', id: entry.id, action: 'replaced', target, text: clip(replacementText(entry.replacement.content)) };
 }
 
 function takeawayText(end: TransactionEndEvent): string {
@@ -151,6 +255,10 @@ function addMessage(entry: Extract<SessionEntry, { type: 'message' }>, frames: F
     case 'compactionSummary':
       into.push({ kind: 'note', id: entry.id, label: 'Compaction summary', text: message.summary });
       return;
+    case 'system':
+      into.push(systemItem(entry.id, message, !state.promptSeen));
+      state.promptSeen = true;
+      return;
     default:
       return;
   }
@@ -215,6 +323,9 @@ function addEntry(entry: SessionEntry, frames: Frame[], state: BuildState): void
         top(frames).items.push({ kind: 'note', id: entry.id, label: entry.customType, text: partsText(entry.content) });
       }
       return;
+    case 'context_edit':
+      top(frames).items.push(editItem(entry, state));
+      return;
     default:
       return;
   }
@@ -249,7 +360,10 @@ function walk(start: SessionEntry, frames: Frame[], state: BuildState): void {
 }
 
 function buildLanes(starts: readonly SessionEntry[], state: BuildState): Lane[] {
+  // Each lane continues from the fork point, so each starts from what the shared path saw.
+  const promptSeen = state.promptSeen;
   return starts.map((start, index) => {
+    state.promptSeen = promptSeen;
     const items: Item[] = [];
     walk(start, [{ items }], state);
     const current = state.currentPath.has(start.id);
@@ -299,6 +413,14 @@ function finish(items: readonly Item[], state: BuildState): { steps: number; tok
       case 'note':
         tokens += estimateTokens(item.text);
         break;
+      case 'system':
+        // The prompt and tools are not conversation work.
+        break;
+      case 'edit':
+        // An edit changes what the model sees of earlier work; it is not work of its own.
+        break;
+      default:
+        assertNever(item);
     }
   }
   return { steps, tokens };
@@ -338,7 +460,15 @@ export function buildSessionView(entries: readonly SessionEntry[], meta: Session
     currentPath.add(entry.id);
   }
 
-  const state: BuildState = { children, tools: new Map(), answered: new Set(), currentPath, running: meta.running };
+  const state: BuildState = {
+    byId,
+    children,
+    tools: new Map(),
+    answered: new Set(),
+    currentPath,
+    running: meta.running,
+    promptSeen: false,
+  };
   const items: Item[] = [];
   const [root] = roots;
   if (roots.length > 1) items.push({ kind: 'fork', id: 'fork-root', lanes: buildLanes(roots, state) });
