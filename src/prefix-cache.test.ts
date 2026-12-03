@@ -18,7 +18,7 @@
  */
 
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { type Context, type Model, normalizeContext, type Tool } from '@earendil-works/pi-ai';
+import { type Model, normalizeContext, type Tool } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { convertToLlm } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
@@ -46,6 +46,9 @@ const SYSTEM_PROMPT = 'You are a test agent. Stay deterministic.';
 const tools: Tool[] = [
   { name: 'probe', description: 'Probe something', parameters: Type.Object({ target: Type.String() }) },
 ];
+
+/** The leading system message pi persists on a session's first request. */
+const head: AgentMessage = { role: 'system', content: SYSTEM_PROMPT, toolsAdded: tools, timestamp: 0 };
 
 let timestamp = 0;
 
@@ -168,15 +171,20 @@ function canonicalizeRequest(payload: Record<string, unknown>): CapturedRequest[
 /**
  * Runs the projection + convertToLlm + pi-ai buildParams pipeline exactly as
  * the live agent does, capturing the params object immediately before the SDK
- * call. The stub fetch guarantees nothing leaves the process.
+ * call. The transcript carries the prompt and tools as pi 1.x sessions do, in a
+ * leading system message, and the projection sees it as the context_with_system
+ * hook does. The stub fetch guarantees nothing leaves the process.
  */
-async function buildRequest(messages: readonly AgentMessage[], events: TransactionEvent[]): Promise<CapturedRequest> {
-  const projected = projectMessages(messages, replayTransactions(events));
+async function buildRequest(
+  messages: readonly AgentMessage[],
+  events: TransactionEvent[],
+  requestModel: Model<'anthropic-messages'> = model,
+): Promise<CapturedRequest> {
+  const projected = projectMessages([head, ...messages], replayTransactions(events));
   expect(projected.safe).toBe(true);
 
-  const context: Context = { systemPrompt: SYSTEM_PROMPT, messages: convertToLlm(projected.messages), tools };
   let captured: Record<string, unknown> | undefined;
-  const eventStream = stream(model, normalizeContext(context), {
+  const eventStream = stream(requestModel, normalizeContext({ messages: convertToLlm(projected.messages) }), {
     apiKey: 'test-key',
     maxRetries: 0,
     onPayload: (payload) => {
@@ -294,6 +302,38 @@ describe('prompt-cache prefix identity across transactions', () => {
     const { checkpoint, closed } = await closeAt('squash', { result: 'Root cause: double unlock' });
     expect(closed.canonical.messages.length).toBe(checkpoint.canonical.messages.length + 2);
     expect(closed.canonical.messages.at(-1)).toContain('Root cause: double unlock');
+  });
+
+  it('REVERT with a tool patch in the body: keeps the patch in place and the checkpoint prefix intact', async () => {
+    const midConvoModel: Model<'anthropic-messages'> = {
+      ...model,
+      compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+    };
+    const extraTool: Tool = {
+      name: 'late_tool',
+      description: 'Loaded mid-session',
+      parameters: Type.Object({ target: Type.String() }),
+    };
+    const patch: AgentMessage = { role: 'system', content: '', toolsAdded: [extraTool], timestamp: timestamp++ };
+    const opened = [...checkpointTranscript(), ...toolTurn('transaction_begin', 'begin-1', {}, 'Opened transaction begin-1')];
+    const events = [begin('tx-1', 'begin-1')];
+    const checkpoint = await buildRequest(opened, events, midConvoModel);
+    const withPatch = [...opened, ...toolTurn('probe', 'probe-1', { target: 'A' }, 'noisy dump'), patch];
+    const duringWork = await buildRequest(withPatch, events, midConvoModel);
+    expectExtends(duringWork, checkpoint);
+
+    const transcript = [...withPatch, ...toolTurn('transaction_end', 'end-1', { disposition: 'revert' }, 'Closed transaction')];
+    const closed = await buildRequest(
+      transcript,
+      [...events, end('tx-1', 'end-1', 'revert', { carryforward: 'A is dead' })],
+      midConvoModel,
+    );
+
+    expectExtends(closed, checkpoint);
+    const tail = JSON.stringify(closed.canonical.messages.slice(checkpoint.canonical.messages.length));
+    expect(tail).toContain('late_tool');
+    expect(tail).not.toContain('noisy dump');
+    expect(tail).toContain('Carryforward: A is dead');
   });
 
   it('places cache_control on the stable breakpoints only', async () => {

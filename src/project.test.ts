@@ -122,6 +122,43 @@ describe('projectMessages', () => {
     expect(closedTransactionText(closed)).toContain('Carryforward: Do not retry X');
   });
 
+  it('keeps system messages from a removed body in place, including nested ones', () => {
+    const head: AgentMessage = { role: 'system', content: 'prompt', timestamp: timestamp++ };
+    const outerPatch: AgentMessage = { role: 'system', content: '', sections: { a: 'outer' }, timestamp: timestamp++ };
+    const innerPatch: AgentMessage = { role: 'system', content: '', sections: { b: 'inner' }, timestamp: timestamp++ };
+    const messages = [
+      head,
+      user('before'),
+      ...boundary('transaction_begin', 'outer-b'),
+      assistant('outer work'),
+      outerPatch,
+      ...boundary('transaction_begin', 'inner-b'),
+      innerPatch,
+      assistant('inner work'),
+      ...boundary('transaction_end', 'inner-e'),
+      ...boundary('transaction_end', 'outer-e'),
+      user('after'),
+    ];
+    const events: TransactionEvent[] = [
+      begin('outer', 'outer-b'),
+      begin('inner', 'inner-b', 'outer'),
+      end('inner', 'inner-e', 'revert', { carryforward: 'inner takeaway' }),
+      end('outer', 'outer-e', 'squash', { result: 'outer result' }),
+    ];
+
+    const result = projectMessages(messages, replayTransactions(events));
+
+    expect(result.safe).toBe(true);
+    const kept = result.messages.filter((message) => message.role === 'system');
+    expect(kept).toEqual([head, outerPatch, innerPatch]);
+    expect(kept.every((message, index) => message === [head, outerPatch, innerPatch][index])).toBe(true);
+    // Patches sit between the begin result and the end call, in their original order.
+    const roles = result.messages.map((message) => message.role);
+    expect(roles).toEqual(['system', 'user', 'assistant', 'toolResult', 'system', 'system', 'assistant', 'toolResult', 'user']);
+    expect(JSON.stringify(result.messages)).not.toContain('inner work');
+    expect(JSON.stringify(result.messages)).not.toContain('outer work');
+  });
+
   it('projects a revert as its carryforward followed by its next action', () => {
     const messages = [
       user('before'),

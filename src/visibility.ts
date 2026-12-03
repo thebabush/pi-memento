@@ -1,41 +1,32 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import { buildSessionContext, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { asEntryId, type EntryId } from './ids.js';
 import { projectMessages } from './project.js';
 import { replayTransactions } from './replay.js';
 import { transactionEvents } from './session.js';
 
-function compactionCutIndex(branch: readonly SessionEntry[]): number {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = branch[index];
-    if (!entry || entry.type !== 'compaction') continue;
-    const keptIndex = branch.findIndex((candidate) => candidate.id === entry.firstKeptEntryId);
-    // An unknown firstKeptEntryId keeps the whole branch rather than guessing at a cut.
-    return keptIndex >= 0 ? keptIndex : 0;
-  }
-  return 0;
-}
-
 /**
  * Computes the ids of `message` entries on the active branch whose messages
- * survive into the model-visible context: the entries kept by the latest
- * compaction cut, filtered through the transaction projection.
+ * survive into the model-visible context: pi's own session context (compaction
+ * cut, context_edit omissions and replacements), filtered through the
+ * transaction projection.
  *
- * Conservative by construction: an unrecognized compaction cut keeps the
- * whole branch as candidates, and an unsafe projection keeps every candidate
- * (mirroring the extension, which passes context through unmodified on
- * diagnostics).
+ * pi returns untouched messages by reference, so an entry is visible iff its
+ * message object reaches the projected output. A replaced entry yields a new
+ * object and counts as not visible: its original text has left the context.
+ * An unsafe projection keeps every candidate (mirroring the extension, which
+ * passes context through unmodified on diagnostics).
  */
 export function computeVisibleEntryIds(branch: readonly SessionEntry[]): Set<EntryId> {
-  const candidates = branch.slice(compactionCutIndex(branch));
-
-  const messages: AgentMessage[] = [];
   const entryIdByMessage = new Map<AgentMessage, EntryId>();
-  for (const entry of candidates) {
-    if (entry.type !== 'message') continue;
-    messages.push(entry.message);
-    entryIdByMessage.set(entry.message, asEntryId(entry.id));
+  for (const entry of branch) {
+    if (entry.type === 'message') entryIdByMessage.set(entry.message, asEntryId(entry.id));
   }
+  // pi walks parentId links back from the leaf; link the ordered branch so the walk
+  // covers exactly these entries (a no-op for getBranch(), which is already linked).
+  // The spread is shallow, so message identity survives.
+  const linked = branch.map((entry, index) => ({ ...entry, parentId: branch[index - 1]?.id ?? null }));
+  const messages = buildSessionContext(linked).messages;
 
   // Replay events from the WHOLE branch so nesting and LIFO order stay
   // consistent even when the cut hides earlier boundaries. A closed
@@ -48,7 +39,10 @@ export function computeVisibleEntryIds(branch: readonly SessionEntry[]): Set<Ent
 
   const visible = new Set<EntryId>();
   if (!projected.safe) {
-    for (const entryId of entryIdByMessage.values()) visible.add(entryId);
+    for (const message of messages) {
+      const entryId = entryIdByMessage.get(message);
+      if (entryId !== undefined) visible.add(entryId);
+    }
     return visible;
   }
 

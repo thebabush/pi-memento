@@ -190,6 +190,10 @@ function renderContainer(
  * Only the body between them is dropped (commit keeps it). Without the
  * boundaries the takeaway reads like an unexplained message and the agent
  * tends to redo the work it just closed.
+ *
+ * System messages in the body stay, in order and in place: they carry pi's
+ * prompt and tool declarations, which outlive the transaction, and keeping them
+ * where they were keeps the request prefix the provider has cached.
  */
 function renderTransaction(messages: readonly AgentMessage[], located: LocatedTransaction): AgentMessage[] {
   const { record, start, beginResult, endCall, end, children } = located;
@@ -198,6 +202,7 @@ function renderTransaction(messages: readonly AgentMessage[], located: LocatedTr
   if (!endResult) return renderContainer(messages, start, end, children);
   return [
     ...messages.slice(start, beginResult + 1),
+    ...messages.slice(beginResult + 1, endCall).filter((message) => message.role === 'system'),
     ...messages.slice(endCall, end - 1),
     renderEndResult(endResult, record.end),
   ];

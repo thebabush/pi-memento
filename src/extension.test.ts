@@ -274,7 +274,7 @@ function toolResultMessage(toolCallId: string, toolName: string): AgentMessage {
 }
 
 type ContextHandler = (
-  event: { type: 'context'; messages: AgentMessage[] },
+  event: { type: 'context_with_system'; messages: AgentMessage[] },
   ctx: ExtensionContext,
 ) => { messages: AgentMessage[] };
 
@@ -304,7 +304,7 @@ describe('contextTransactionsExtension', () => {
       'transaction_status',
     ]);
     expect([...harness.handlers.keys()].sort()).toEqual([
-      'context',
+      'context_with_system',
       'session_before_compact',
       'session_start',
       'session_tree',
@@ -806,7 +806,7 @@ describe('transaction_status', () => {
   });
 });
 
-describe('context handler', () => {
+describe('context_with_system handler', () => {
   it('projects a reverted transaction out of the messages', () => {
     const begin: TransactionEvent = {
       version: 1,
@@ -839,8 +839,8 @@ describe('context handler', () => {
     ];
     const { ctx, statuses } = toolContext(harness, undefined);
 
-    const handler = harness.handlers.get('context') as ContextHandler;
-    const result = handler({ type: 'context', messages }, ctx);
+    const handler = harness.handlers.get('context_with_system') as ContextHandler;
+    const result = handler({ type: 'context_with_system', messages }, ctx);
 
     expect(messageText(result.messages)).toBe(
       'hello before|transaction_begin: ok|' +
@@ -885,8 +885,8 @@ describe('context handler', () => {
     delete process.env.PI_MEMENTO_PROJECTION;
     const { ctx } = toolContext(harness, undefined);
 
-    const handler = harness.handlers.get('context') as ContextHandler;
-    const result = handler({ type: 'context', messages }, ctx);
+    const handler = harness.handlers.get('context_with_system') as ContextHandler;
+    const result = handler({ type: 'context_with_system', messages }, ctx);
 
     expect(result.messages).toEqual(messages);
   });
@@ -904,8 +904,8 @@ describe('context handler', () => {
     const messages: AgentMessage[] = [userMessage('hello'), assistantTextMessage('world')];
     const { ctx, statuses } = toolContext(harness, undefined);
 
-    const handler = harness.handlers.get('context') as ContextHandler;
-    const result = handler({ type: 'context', messages }, ctx);
+    const handler = harness.handlers.get('context_with_system') as ContextHandler;
+    const result = handler({ type: 'context_with_system', messages }, ctx);
 
     expect(result.messages).toEqual(messages);
     expect(statuses).toEqual([{ key: 'context-transactions', text: 'transactions: projection disabled' }]);

@@ -329,7 +329,7 @@ describe('summarizeOpenTransaction', () => {
       expect(JSON.stringify(last)).toContain('Closing transaction tx');
     });
 
-    it('sends a projected transcript behind one replayed system message, as pi does', async () => {
+    it('keeps system messages in place, as the context_with_system projection sends them', async () => {
       const closedBegin: TransactionEvent = {
         version: 1,
         kind: 'begin',
@@ -380,12 +380,22 @@ describe('summarizeOpenTransaction', () => {
 
       const [request] = requests;
       if (!request) throw new Error('expected the in-place request to be captured');
-      expect(request.messages.filter((message) => message.role === 'system')).toHaveLength(1);
-      expect(request.messages[0]).toMatchObject({
-        role: 'system',
-        content: 'agent system prompt',
-        toolsAdded: [bashTool, grepTool],
-      });
+      expect(request.messages.map((message) => message.role)).toEqual([
+        'system',
+        'user',
+        'assistant',
+        'toolResult',
+        'assistant',
+        'toolResult',
+        'system',
+        'assistant',
+        'toolResult',
+        'user',
+        'assistant',
+        'toolResult',
+      ]);
+      expect(request.messages[0]).toMatchObject({ role: 'system', content: 'agent system prompt', toolsAdded: [bashTool] });
+      expect(request.messages[6]).toMatchObject({ role: 'system', toolsAdded: [grepTool] });
       const conversation = JSON.stringify(request.messages);
       expect(conversation).not.toContain('reverted detail');
       expect(conversation).toContain('lesson kept');

@@ -16,7 +16,7 @@ The extension needs only public pi APIs:
 | Agent-facing operations | `pi.registerTool()` |
 | Durable metadata | `pi.appendEntry()` |
 | Active branch and boundary IDs | `ctx.sessionManager.getBranch()` and `getLeafId()` |
-| Model-visible projection | `pi.on('context')` |
+| Model-visible projection | `pi.on('context_with_system')` |
 | Safe compaction | `pi.on('session_before_compact')` |
 | Nesting nudge on long stretches | `pi.on('tool_result')` |
 | Generated summaries | Provider `streamSimple()` with registry auth; `ctx.modelRegistry.complete()` for isolated summaries |
@@ -111,7 +111,7 @@ Both behave like `transaction_status`: read-only, no `appendEntry`, no exclusivi
 
 ## Projection contract
 
-The `context` handler receives the current message list, without system messages, and returns a replacement list without changing session history. Since pi 1.x the prompt and tool declarations live in the session as system messages; when the returned list differs from the one received, pi sends it behind a single leading system message that replays the current prompt and tools. The handler:
+The `context_with_system` handler receives the full transcript and returns a replacement list without changing session history. Since pi 1.x the prompt and tool declarations live in the session as system messages: the leading one, then patches where the prompt or tools changed. The projection leaves every system message in place, including those inside a hidden transaction body, which stay between its begin result and its end call. It does not use the `context` hook: pi re-sends a changed `context` result behind one replayed system message, which moves every mid-conversation patch to the front and invalidates the cached prefix. The handler:
 
 1. Replays transaction events from the active branch.
 2. Locates begin/end assistant tool calls and matching tool results by `boundaryToolCallId`.
@@ -133,7 +133,7 @@ The parent disposition owns its entire interval after child projection. Conseque
 
 The end tool persists the retained text in its result. Projection reuses that result unchanged; for older sessions with a bare acknowledgement, it renders the retained text from the end event without rewriting history. Only the body between the boundary turns is removed.
 
-Transaction summaries try to reuse the agent's prompt prefix, tools, thinking level and session ID through the provider's `streamSimple()`. The prompt and tools are not read from the extension API: the request rebuilds the transcript pi sends (session system messages plus the projection, as described above) and passes it through `normalizeContext()`. This is a cache optimization, not a cache-hit guarantee: other extensions, provider routing, transport settings and cache expiry can change reuse. Empty, truncated or tool-calling answers fall back to an isolated summary; errors and cancellation leave the transaction open. Isolated summaries must also complete normally before any history is hidden.
+Transaction summaries try to reuse the agent's prompt prefix, tools, thinking level and session ID through the provider's `streamSimple()`. The prompt and tools are not read from the extension API: the request projects the session transcript, system messages included, as the hook does, and passes it through `normalizeContext()`. pi steps applied after the hook are not reproduced: a `systemPrompt` forced from `before_agent_start`, hidden tool declarations from tool loadouts, other extensions' `context_with_system` handlers that run later, and image blocking. With any of those active the summary request misses the cache; it still works, at full price. This is a cache optimization, not a cache-hit guarantee: other extensions, provider routing, transport settings and cache expiry can change reuse. Empty, truncated or tool-calling answers fall back to an isolated summary; errors and cancellation leave the transaction open. Isolated summaries must also complete normally before any history is hidden.
 
 ## Compaction contract
 
@@ -193,7 +193,8 @@ The index is a derived, disposable artifact. Its schema is stamped via `PRAGMA u
 The adapter relies on these public behaviors:
 
 - Context messages preserve assistant tool-call IDs and matching tool-result IDs.
-- `context` handlers see no system messages, and a changed result is sent behind one replayed system message (`getCurrentSystemMessage()`); the in-place summary request mirrors this.
+- `context_with_system` handlers see the full transcript, and their result is sent as returned (after pi's own late steps listed above).
+- `buildSessionContext()` returns untouched session messages by reference; search visibility relies on it to account for compaction and `context_edit` entries.
 - A custom entry appended during tool execution becomes part of the active branch.
 - `context` runs before each provider request and handler results are chained.
 - `session_before_compact` can replace default compaction.

@@ -194,14 +194,34 @@ describe('computeVisibleEntryIds', () => {
     expect(computeVisibleEntryIds(branch)).toEqual(new Set(['u2', 'u3']));
   });
 
-  it('keeps the whole branch when firstKeptEntryId is unknown', () => {
+  it('follows pi when firstKeptEntryId is unknown: only entries after the compaction remain', () => {
     const branch = [
       userEntry('u1', 'ancient'),
       compactionEntry('c1', 'not-in-this-branch'),
       userEntry('u2', 'recent'),
     ];
 
-    expect(computeVisibleEntryIds(branch)).toEqual(new Set(['u1', 'u2']));
+    expect(computeVisibleEntryIds(branch)).toEqual(new Set(['u2']));
+  });
+
+  it('treats entries omitted or replaced by context_edit as not visible', () => {
+    const branch: SessionEntry[] = [
+      userEntry('u1', 'kept'),
+      userEntry('u2', 'omitted'),
+      userEntry('u3', 'replaced'),
+      { type: 'context_edit', id: 'e1', parentId: null, timestamp: new Date(clock++).toISOString(), targetId: 'u2', replacement: null },
+      {
+        type: 'context_edit',
+        id: 'e2',
+        parentId: null,
+        timestamp: new Date(clock++).toISOString(),
+        targetId: 'u3',
+        replacement: { content: [{ type: 'text', text: 'shorter' }] },
+      },
+      userEntry('u4', 'after'),
+    ];
+
+    expect(computeVisibleEntryIds(branch)).toEqual(new Set(['u1', 'u4']));
   });
 
   it('still honors a post-cut disposition when a closed transaction sits before the cut', () => {

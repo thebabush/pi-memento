@@ -2,7 +2,6 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import {
   type Api,
   type AssistantMessage,
-  getCurrentSystemMessage,
   type Model,
   normalizeContext,
   type SimpleStreamOptions,
@@ -45,20 +44,6 @@ export interface AgentRequestShape {
   reasoning?: ThinkingLevel;
 }
 
-/**
- * The messages the agent sends for a branch, as pi builds them around the
- * `context` hook: the hook sees the conversation without system messages; an
- * unchanged result keeps every system message in place, a changed one is sent
- * behind a single leading system message replaying the current prompt and tools.
- */
-function agentTranscript(messages: readonly AgentMessage[], projected: readonly AgentMessage[]): AgentMessage[] {
-  const visible = messages.filter((message) => message.role !== 'system');
-  const unchanged = visible.length === projected.length && visible.every((message, i) => message === projected[i]);
-  if (unchanged) return [...messages];
-  const head = getCurrentSystemMessage(messages);
-  return head ? [head, ...projected] : [...projected];
-}
-
 function containsToolCall(message: AgentMessage, toolCallId: ToolCallId): boolean {
   return (
     message.role === 'assistant' &&
@@ -78,11 +63,8 @@ export async function summarizeOpenTransaction(
     throw new Error(`No authentication is configured for ${ctx.model.provider}/${ctx.model.id}`);
   }
 
-  const sessionMessages = buildSessionContext(ctx.sessionManager.getBranch()).messages;
-  const projected = projectMessages(
-    sessionMessages.filter((message) => message.role !== 'system'),
-    replay,
-  );
+  // The transcript the context_with_system hook projects, system messages included.
+  const projected = projectMessages(buildSessionContext(ctx.sessionManager.getBranch()).messages, replay);
   if (!projected.safe) {
     throw new Error(`Cannot compact an unsafe transaction projection: ${projected.diagnostics[0]?.message}`);
   }
@@ -95,11 +77,12 @@ export async function summarizeOpenTransaction(
     throw new Error('Could not locate the transaction body for summarization');
   }
 
-  const body = projected.messages.slice(beginResultIndex + 1, endCallIndex);
+  const body = projected.messages
+    .slice(beginResultIndex + 1, endCallIndex)
+    .filter((message) => message.role !== 'system');
   if (!serializeConversation(convertToLlm([...body])).trim()) throw new Error('Cannot compact an empty transaction');
   if (agentRequest) {
-    const transcript = agentTranscript(sessionMessages, projected.messages);
-    const turn = transcript.slice(0, transcript.findIndex((message) => containsToolCall(message, endToolCallId)) + 1);
+    const turn = projected.messages.slice(0, endCallIndex + 1);
     const cached = await summarizeInPlace(ctx, agentRequest, turn, transaction, endToolCallId);
     if (cached.summary) return { summary: cached.summary, usage: cached.usage };
     const isolated = await summarizeIsolated(ctx, body);
@@ -126,10 +109,10 @@ function summarizeIsolated(ctx: ExtensionContext, body: readonly AgentMessage[])
  *
  * Every part has to match what the agent sends:
  * - The transaction_end call itself must be included. Codex continues a
- *   server-side response chain over WebSocket only when the new input extends
- *   the previous request plus the previous response; anything else falls back
- *   to a full request (and drops the chain, so the agent's next turn would pay
- *   too).
+ *   server-side response chain over WebSocket, and Anthropic message threads
+ *   continue, only when the new input extends the previous request plus the
+ *   previous response; anything else falls back to a full request (and drops
+ *   the chain, so the agent's next turn would pay too).
  * - Request settings: changing reasoning can invalidate cached messages, so the request goes
  *   through `completeLikeAgent` with the agent's thinking level.
  * - Transport: the Codex chain is only used when it is requested explicitly.

@@ -278,7 +278,11 @@ export default function contextTransactionsExtension(pi: ExtensionAPI): void {
   // Benchmark switch for the context hook only. Summary and session-compaction
   // paths still project, so runs using those paths are not a full ablation.
   const projectionEnabled = process.env.PI_MEMENTO_PROJECTION !== 'off';
-  pi.on('context', (event, ctx) => {
+  // context_with_system, not context: with system messages visible, the projection
+  // keeps pi's prompt and tool patches where they are. Under `context`, pi re-sends
+  // any changed list behind one replayed system message, which moves every
+  // mid-conversation patch to the front and breaks the cached prefix.
+  pi.on('context_with_system', (event, ctx) => {
     if (!projectionEnabled) return { messages: event.messages };
     const projected = projectMessages(event.messages, currentTransactions(ctx));
     if (!projected.safe) ctx.ui.setStatus(STATUS_KEY, 'transactions: projection disabled');
