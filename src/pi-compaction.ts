@@ -67,7 +67,11 @@ export function prepareProjectedCompaction(event: SessionBeforeCompactEvent): Pr
     };
   }
 
-  const prefixContext = buildSessionContext(plan.prefixEntries).messages;
+  // System messages carry the prompt and tools, not conversation; pi stores them on the
+  // compaction entry itself. A prefix holding only them has nothing to summarize.
+  const prefixContext = buildSessionContext(plan.prefixEntries).messages.filter(
+    (message) => message.role !== 'system',
+  );
   const projected = projectMessages(prefixContext, prefixReplay);
   if (!projected.safe) {
     return {

@@ -18,10 +18,10 @@
  */
 
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { Context, Model, Tool } from '@earendil-works/pi-ai';
-import { Type } from '@earendil-works/pi-ai';
+import { type Context, type Model, normalizeContext, type Tool } from '@earendil-works/pi-ai';
 import { stream } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { convertToLlm } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
 import { describe, expect, it } from 'vitest';
 import { asEntryId, asToolCallId, asTransactionId } from './ids.js';
 import { projectMessages } from './project.js';
@@ -176,7 +176,7 @@ async function buildRequest(messages: readonly AgentMessage[], events: Transacti
 
   const context: Context = { systemPrompt: SYSTEM_PROMPT, messages: convertToLlm(projected.messages), tools };
   let captured: Record<string, unknown> | undefined;
-  const eventStream = stream(model, context, {
+  const eventStream = stream(model, normalizeContext(context), {
     apiKey: 'test-key',
     maxRetries: 0,
     onPayload: (payload) => {

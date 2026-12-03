@@ -1,5 +1,5 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { Api, AssistantMessage, Context, Model, StopReason, TextContent } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, Context, Model, StopReason, TextContent, Tool } from '@earendil-works/pi-ai';
 import type { ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
 import { asEntryId, asToolCallId, asTransactionId } from './ids.js';
@@ -68,6 +68,8 @@ function boundaryEntries(
     }),
   ];
 }
+
+const bashTool: Tool = { name: 'bash', description: 'run a command', parameters: { type: 'object', properties: {} } };
 
 function linked(entries: SessionEntry[]): SessionEntry[] {
   return entries.map((entry, index) => ({ ...entry, parentId: entries[index - 1]?.id ?? null }));
@@ -141,7 +143,6 @@ function summaryContext(
       getProviderAuth: () => Promise.resolve({ auth: { apiKey: 'test-key' } }),
     },
     sessionManager: { getBranch: () => options.entries ?? [], getSessionId: () => 'session-1' },
-    getSystemPrompt: () => 'agent system prompt',
   } as unknown as ExtensionContext;
 }
 
@@ -247,6 +248,7 @@ describe('summarizeOpenTransaction', () => {
       boundaryEntryId: asEntryId('begin-entry'),
     };
     return linked([
+      messageEntry('system', { role: 'system', content: 'agent system prompt', toolsAdded: [bashTool], timestamp: 0 }),
       userEntry('before', 'durable before text'),
       ...boundaryEntries('begin-entry', 'transaction_begin', 'begin-call', begin),
       userEntry('inside', 'inside the transaction body'),
@@ -288,10 +290,7 @@ describe('summarizeOpenTransaction', () => {
   });
 
   describe('with the agent request shape', () => {
-    const agentRequest = {
-      tools: [{ name: 'bash', description: 'run a command', parameters: { type: 'object', properties: {} } }],
-      reasoning: 'medium',
-    } as unknown as AgentRequestShape;
+    const agentRequest: AgentRequestShape = { reasoning: 'medium' };
 
     function openTransaction(ctx: ExtensionContext) {
       const replay = currentTransactions(ctx);
@@ -318,8 +317,7 @@ describe('summarizeOpenTransaction', () => {
       const [call] = calls;
       if (!call) throw new Error('expected the in-place request to be captured');
       const { request, options } = call;
-      expect(request.systemPrompt).toBe('agent system prompt');
-      expect(request.tools).toEqual(agentRequest.tools);
+      expect(request.messages[0]).toMatchObject({ role: 'system', content: 'agent system prompt', toolsAdded: [bashTool] });
       expect(options).toMatchObject({ sessionId: 'session-1', reasoning: 'medium', transport: 'auto', apiKey: 'test-key' });
       const conversation = JSON.stringify(request.messages);
       expect(conversation).toContain('durable before text');
@@ -329,6 +327,69 @@ describe('summarizeOpenTransaction', () => {
       expect(JSON.stringify(endCall)).toContain('end-call');
       expect(last).toMatchObject({ role: 'toolResult', toolCallId: 'end-call', toolName: 'transaction_end' });
       expect(JSON.stringify(last)).toContain('Closing transaction tx');
+    });
+
+    it('sends a projected transcript behind one replayed system message, as pi does', async () => {
+      const closedBegin: TransactionEvent = {
+        version: 1,
+        kind: 'begin',
+        transactionId: asTransactionId('closed'),
+        boundaryToolCallId: asToolCallId('closed-begin-call'),
+        boundaryEntryId: asEntryId('closed-begin'),
+      };
+      const closedEnd: TransactionEvent = {
+        version: 1,
+        kind: 'end',
+        transactionId: asTransactionId('closed'),
+        disposition: 'revert',
+        carryforward: 'lesson kept',
+        next: 'try again',
+        boundaryToolCallId: asToolCallId('closed-end-call'),
+        boundaryEntryId: asEntryId('closed-end'),
+      };
+      const begin: TransactionEvent = {
+        version: 1,
+        kind: 'begin',
+        transactionId: asTransactionId('tx'),
+        boundaryToolCallId: asToolCallId('begin-call'),
+        boundaryEntryId: asEntryId('begin-entry'),
+      };
+      const grepTool: Tool = { name: 'grep', description: 'search', parameters: { type: 'object', properties: {} } };
+      const entries = linked([
+        messageEntry('system', { role: 'system', content: 'agent system prompt', toolsAdded: [bashTool], timestamp: 0 }),
+        userEntry('before', 'durable before text'),
+        ...boundaryEntries('closed-begin', 'transaction_begin', 'closed-begin-call', closedBegin),
+        userEntry('reverted', 'reverted detail'),
+        ...boundaryEntries('closed-end', 'transaction_end', 'closed-end-call', closedEnd),
+        messageEntry('tool-patch', { role: 'system', content: '', toolsAdded: [grepTool], timestamp: 1 }),
+        ...boundaryEntries('begin-entry', 'transaction_begin', 'begin-call', begin),
+        userEntry('inside', 'inside the transaction body'),
+        assistantCallEntry('end-leaf', 'end-call', 'transaction_end'),
+      ]);
+      const requests: Context[] = [];
+      const ctx = summaryContext({
+        entries,
+        streamSimple: (_model, request) => {
+          requests.push(request);
+          return Promise.resolve(completion('in-place summary'));
+        },
+      });
+      const { replay, transaction } = openTransaction(ctx);
+
+      await summarizeOpenTransaction(ctx, replay, transaction, asToolCallId('end-call'), agentRequest);
+
+      const [request] = requests;
+      if (!request) throw new Error('expected the in-place request to be captured');
+      expect(request.messages.filter((message) => message.role === 'system')).toHaveLength(1);
+      expect(request.messages[0]).toMatchObject({
+        role: 'system',
+        content: 'agent system prompt',
+        toolsAdded: [bashTool, grepTool],
+      });
+      const conversation = JSON.stringify(request.messages);
+      expect(conversation).not.toContain('reverted detail');
+      expect(conversation).toContain('lesson kept');
+      expect(conversation).toContain('inside the transaction body');
     });
 
     it('falls back to an isolated summary when the model does not answer with text', async () => {

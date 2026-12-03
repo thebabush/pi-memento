@@ -1,9 +1,11 @@
-import { StringEnum, Type, type Usage } from '@earendil-works/pi-ai';
+import type { Usage } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { defineTool, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Text } from '@earendil-works/pi-tui';
 import { asToolCallId, asTransactionId } from './ids.js';
 import { closedTransactionText, projectMessages } from './project.js';
 import { handleTransactionCompaction } from './pi-compaction.js';
+import { StringEnum } from './schema.js';
 import { contextRecallTool, contextSearchTool } from './search-tools.js';
 import {
   assertExclusiveBoundary,
@@ -41,15 +43,10 @@ function isMementoTool(name: string): boolean {
   return name.startsWith('transaction_') || name.startsWith('context_');
 }
 
-/** The active tools in the order the agent sends them, and its thinking level. */
+/** The agent's thinking level, as its provider requests carry it. */
 function agentRequestShape(pi: ExtensionAPI): AgentRequestShape {
-  const definitions = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));
-  const tools = pi.getActiveTools().flatMap((name) => {
-    const tool = definitions.get(name);
-    return tool ? [{ name: tool.name, description: tool.description, parameters: tool.parameters }] : [];
-  });
   const level = pi.getThinkingLevel();
-  return { tools, ...(level !== 'off' && { reasoning: level }) };
+  return level !== 'off' ? { reasoning: level } : {};
 }
 
 interface RetainedContent {

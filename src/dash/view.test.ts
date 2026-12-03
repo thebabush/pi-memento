@@ -1,3 +1,4 @@
+import type { JsonObject } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
 import { asEntryId, asToolCallId, asTransactionId } from '../ids.js';
@@ -21,7 +22,7 @@ function assistant(
   id: string,
   parentId: string | null,
   text: string,
-  calls: { id: string; name: string; args?: Record<string, unknown> }[] = [],
+  calls: { id: string; name: string; args?: JsonObject }[] = [],
 ): SessionEntry {
   return {
     ...base(id, parentId),

@@ -34,6 +34,8 @@ function contentText(content: unknown): string {
 export function searchableText(entry: SessionEntry): SearchableText | undefined {
   switch (entry.type) {
     case 'message': {
+      // System messages hold the prompt and tool declarations, not conversation history.
+      if (entry.message.role === 'system') return undefined;
       const text = contentText('content' in entry.message ? entry.message.content : undefined);
       return text.trim().length > 0 ? { role: entry.message.role, text } : undefined;
     }

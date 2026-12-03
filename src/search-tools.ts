@@ -1,7 +1,8 @@
 import type { SQLOutputValue } from 'node:sqlite';
-import { StringEnum, Type } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { defineTool, type ExtensionContext, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { assertNever } from './assert.js';
+import { StringEnum } from './schema.js';
 import {
   asEntryId,
   asSessionId,

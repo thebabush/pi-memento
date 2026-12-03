@@ -86,7 +86,7 @@ Nothing is ever lost. Transactions and compaction only hide content from the pro
 pi-memento is a plugin, not a vendored fork. It runs a project-local, pinned pi that is a separate binary from any globally installed `pi`; running it does not touch your global install.
 
 ```sh
-npm install      # fetches pinned pi (@earendil-works/pi-coding-agent@0.84.3) into node_modules
+npm install      # fetches pinned pi (@earendil-works/pi-coding-agent@1.8.0) into node_modules
 npm run build    # compiles the extension to dist/
 ./bin/memento    # launches the pinned pi with the extension loaded
 ```
@@ -141,7 +141,7 @@ The project is strictly about transactional control over a single agent's conver
 
 ## Status
 
-Experimental (v0.1). Pinned to pi `@earendil-works/pi-coding-agent` 0.84.x.
+Experimental (v0.1). Pinned to pi `@earendil-works/pi-coding-agent` 1.8.x.
 
 See [docs/pi-contract.md](./docs/pi-contract.md) for the integration contract with pi.
 

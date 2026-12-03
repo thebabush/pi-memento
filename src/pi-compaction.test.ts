@@ -456,6 +456,28 @@ describe('handleTransactionCompaction', () => {
     ]);
   });
 
+  it('uses the empty-prefix summary when the prefix holds only system messages', async () => {
+    const begin: TransactionEvent = {
+      version: 1,
+      kind: 'begin',
+      transactionId: asTransactionId('open-tx'),
+      boundaryToolCallId: asToolCallId('begin-call'),
+      boundaryEntryId: asEntryId('begin-entry'),
+    };
+    const entries = linked([
+      messageEntry('system', { role: 'system', content: 'agent system prompt', timestamp: clock++ }),
+      ...boundaryEntries('begin-entry', 'transaction_begin', 'begin-call', begin),
+      assistantTextEntry('open-work', 'still speculative'),
+    ]);
+    const { ctx, notifications } = fakeContext();
+
+    const result = await handleTransactionCompaction(event(entries, 'open-work'), ctx);
+
+    expect(notifications).toEqual([]);
+    expect(result?.compaction).toMatchObject({ firstKeptEntryId: 'begin-entry' });
+    expect(result?.compaction?.usage).toBeUndefined();
+  });
+
   it('returns a projected compaction when summarization succeeds', async () => {
     const { ctx, notifications } = fakeContext(() => Promise.resolve(completion('projected summary')));
 

@@ -2,11 +2,12 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import {
   type Api,
   type AssistantMessage,
-  type Context,
+  getCurrentSystemMessage,
   type Model,
+  normalizeContext,
   type SimpleStreamOptions,
   type ThinkingLevel,
-  type Tool,
+  type TranscriptContext,
   type Usage,
   uuidv7,
 } from '@earendil-works/pi-ai';
@@ -36,16 +37,26 @@ const TRANSACTION_SUMMARY_PROMPT =
   'Summarize a speculative agent transaction for future context. Preserve conclusions, evidence, changes made, unresolved questions, and operational state. Omit dead ends and conversational narration. Do not invent facts.';
 
 /**
- * The parts of the agent's own provider request that the extension cannot read
- * from ExtensionContext: the active tools, in the order the agent sends them,
- * and the thinking level (undefined when thinking is off). pi's tool listing
- * omits `constrainedSampling`, which built-in tools only set under experimental
- * features; with those enabled the tools render differently and the summary
- * request misses the cache (it still works, at full price).
+ * The part of the agent's own provider request that the extension cannot read
+ * from the session: the thinking level (undefined when thinking is off). The
+ * prompt and tool declarations are persisted as system messages on the branch.
  */
 export interface AgentRequestShape {
-  tools: readonly Tool[];
   reasoning?: ThinkingLevel;
+}
+
+/**
+ * The messages the agent sends for a branch, as pi builds them around the
+ * `context` hook: the hook sees the conversation without system messages; an
+ * unchanged result keeps every system message in place, a changed one is sent
+ * behind a single leading system message replaying the current prompt and tools.
+ */
+function agentTranscript(messages: readonly AgentMessage[], projected: readonly AgentMessage[]): AgentMessage[] {
+  const visible = messages.filter((message) => message.role !== 'system');
+  const unchanged = visible.length === projected.length && visible.every((message, i) => message === projected[i]);
+  if (unchanged) return [...messages];
+  const head = getCurrentSystemMessage(messages);
+  return head ? [head, ...projected] : [...projected];
 }
 
 function containsToolCall(message: AgentMessage, toolCallId: ToolCallId): boolean {
@@ -67,7 +78,11 @@ export async function summarizeOpenTransaction(
     throw new Error(`No authentication is configured for ${ctx.model.provider}/${ctx.model.id}`);
   }
 
-  const projected = projectMessages(buildSessionContext(ctx.sessionManager.getBranch()).messages, replay);
+  const sessionMessages = buildSessionContext(ctx.sessionManager.getBranch()).messages;
+  const projected = projectMessages(
+    sessionMessages.filter((message) => message.role !== 'system'),
+    replay,
+  );
   if (!projected.safe) {
     throw new Error(`Cannot compact an unsafe transaction projection: ${projected.diagnostics[0]?.message}`);
   }
@@ -83,7 +98,8 @@ export async function summarizeOpenTransaction(
   const body = projected.messages.slice(beginResultIndex + 1, endCallIndex);
   if (!serializeConversation(convertToLlm([...body])).trim()) throw new Error('Cannot compact an empty transaction');
   if (agentRequest) {
-    const turn = projected.messages.slice(0, endCallIndex + 1);
+    const transcript = agentTranscript(sessionMessages, projected.messages);
+    const turn = transcript.slice(0, transcript.findIndex((message) => containsToolCall(message, endToolCallId)) + 1);
     const cached = await summarizeInPlace(ctx, agentRequest, turn, transaction, endToolCallId);
     if (cached.summary) return { summary: cached.summary, usage: cached.usage };
     const isolated = await summarizeIsolated(ctx, body);
@@ -103,7 +119,7 @@ function summarizeIsolated(ctx: ExtensionContext, body: readonly AgentMessage[])
 
 /**
  * Ask for the summary as the agent's next turn to make its prefix eligible for
- * cache reuse: the agent's last request (system prompt,
+ * cache reuse: the agent's last request (system messages carrying the prompt and
  * tools, projected messages, cache session id), then its own transaction_end
  * call, then a result for that call carrying the summarize instruction. An
  * isolated request would re-prefill the transaction body at full price.
@@ -148,7 +164,7 @@ async function summarizeInPlace(
   const response = await completeLikeAgent(
     ctx,
     ctx.model,
-    { systemPrompt: ctx.getSystemPrompt(), messages: convertToLlm([...turn, result]), tools: [...agentRequest.tools] },
+    normalizeContext({ messages: convertToLlm([...turn, result]) }),
     {
       reasoning: agentRequest.reasoning,
       sessionId: ctx.sessionManager.getSessionId(),
@@ -178,7 +194,7 @@ type AgentStreamOptions = Pick<SimpleStreamOptions, 'reasoning' | 'signal'> &
 async function completeLikeAgent(
   ctx: ExtensionContext,
   model: Model<Api>,
-  context: Context,
+  context: TranscriptContext,
   options: AgentStreamOptions,
 ): Promise<AssistantMessage> {
   const provider = ctx.modelRegistry.getProvider(model.provider);

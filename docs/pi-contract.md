@@ -1,6 +1,6 @@
 # pi Integration Contract
 
-This document describes the actual integration contract between pi-memento and `@earendil-works/pi-coding-agent` 0.84.x. The extension pins and tests its supported pi version (0.84.3) because the repository and package namespace have recently changed.
+This document describes the actual integration contract between pi-memento and `@earendil-works/pi-coding-agent` 1.8.x. The extension pins and tests its supported pi version (1.8.0).
 
 ## Architecture
 
@@ -111,7 +111,7 @@ Both behave like `transaction_status`: read-only, no `appendEntry`, no exclusivi
 
 ## Projection contract
 
-The `context` handler receives the current message list and returns a replacement list without changing session history. It:
+The `context` handler receives the current message list, without system messages, and returns a replacement list without changing session history. Since pi 1.x the prompt and tool declarations live in the session as system messages; when the returned list differs from the one received, pi sends it behind a single leading system message that replays the current prompt and tools. The handler:
 
 1. Replays transaction events from the active branch.
 2. Locates begin/end assistant tool calls and matching tool results by `boundaryToolCallId`.
@@ -133,7 +133,7 @@ The parent disposition owns its entire interval after child projection. Conseque
 
 The end tool persists the retained text in its result. Projection reuses that result unchanged; for older sessions with a bare acknowledgement, it renders the retained text from the end event without rewriting history. Only the body between the boundary turns is removed.
 
-Transaction summaries try to reuse the agent's prompt prefix, tools, thinking level and session ID through the provider's `streamSimple()`. This is a cache optimization, not a cache-hit guarantee: other extensions, provider routing, transport settings and cache expiry can change reuse. Empty, truncated or tool-calling answers fall back to an isolated summary; errors and cancellation leave the transaction open. Isolated summaries must also complete normally before any history is hidden.
+Transaction summaries try to reuse the agent's prompt prefix, tools, thinking level and session ID through the provider's `streamSimple()`. The prompt and tools are not read from the extension API: the request rebuilds the transcript pi sends (session system messages plus the projection, as described above) and passes it through `normalizeContext()`. This is a cache optimization, not a cache-hit guarantee: other extensions, provider routing, transport settings and cache expiry can change reuse. Empty, truncated or tool-calling answers fall back to an isolated summary; errors and cancellation leave the transaction open. Isolated summaries must also complete normally before any history is hidden.
 
 ## Compaction contract
 
@@ -193,9 +193,10 @@ The index is a derived, disposable artifact. Its schema is stamped via `PRAGMA u
 The adapter relies on these public behaviors:
 
 - Context messages preserve assistant tool-call IDs and matching tool-result IDs.
+- `context` handlers see no system messages, and a changed result is sent behind one replayed system message (`getCurrentSystemMessage()`); the in-place summary request mirrors this.
 - A custom entry appended during tool execution becomes part of the active branch.
 - `context` runs before each provider request and handler results are chained.
 - `session_before_compact` can replace default compaction.
 - `modelRegistry.complete()` remains callable from extension handlers and tools.
 
-The extension pins pi 0.84.x. Widening the supported range remains future work and should be preceded by contract tests around these assumptions against the newer version.
+The extension pins pi 1.8.x. Widening the supported range remains future work and should be preceded by contract tests around these assumptions against the newer version.

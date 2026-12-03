@@ -152,8 +152,9 @@ function writeSessionFile(name: string, sessionId: string, entries: SessionEntry
 }
 
 describe('syncEntries', () => {
-  it('indexes message text, tool calls, and tool results and skips non-text entries', () => {
+  it('indexes message text, tool calls, and tool results and skips system and non-text entries', () => {
     syncEntries(db, asSessionId('sess'), [
+      messageEntry('s1', { role: 'system', content: 'system prompt mentions frobnicateWidget', timestamp: clock++ }),
       userEntry('u1', 'please investigate the frobnicateWidget helper'),
       assistantEntry('a1', [
         { type: 'text', text: 'reading the file now' },

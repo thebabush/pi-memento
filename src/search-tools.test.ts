@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
-import type { ExtensionContext, SessionEntry, SessionHeader } from '@earendil-works/pi-coding-agent';
+import type { ExtensionToolContext, SessionEntry, SessionHeader } from '@earendil-works/pi-coding-agent';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { asEntryId, asSessionId, asToolCallId, asTransactionId } from './ids.js';
 import { closeIndexDb, openIndexDb } from './search-db.js';
@@ -166,7 +166,7 @@ function writeSessionFile(name: string, sessionId: string, entries: SessionEntry
   return filePath;
 }
 
-function fakeCtx(sessionId: string, entries: SessionEntry[], branch?: SessionEntry[]): ExtensionContext {
+function fakeCtx(sessionId: string, entries: SessionEntry[], branch?: SessionEntry[]): ExtensionToolContext {
   return {
     sessionManager: {
       getSessionDir: () => dir,
@@ -174,7 +174,7 @@ function fakeCtx(sessionId: string, entries: SessionEntry[], branch?: SessionEnt
       getEntries: () => entries,
       getBranch: () => branch ?? entries,
     },
-  } as unknown as ExtensionContext;
+  } as unknown as ExtensionToolContext;
 }
 
 function resultText(result: AgentToolResult<unknown>): string {
@@ -193,15 +193,15 @@ interface RecallParams {
   sessionId?: string;
 }
 
-async function searchResult(ctx: ExtensionContext, params: SearchParams): Promise<AgentToolResult<unknown>> {
+async function searchResult(ctx: ExtensionToolContext, params: SearchParams): Promise<AgentToolResult<unknown>> {
   return contextSearchTool.execute('search-call', params, undefined, undefined, ctx);
 }
 
-async function search(ctx: ExtensionContext, params: SearchParams): Promise<string> {
+async function search(ctx: ExtensionToolContext, params: SearchParams): Promise<string> {
   return resultText(await searchResult(ctx, params));
 }
 
-async function recall(ctx: ExtensionContext, params: RecallParams): Promise<string> {
+async function recall(ctx: ExtensionToolContext, params: RecallParams): Promise<string> {
   const result = await contextRecallTool.execute('recall-call', params, undefined, undefined, ctx);
   return resultText(result);
 }
